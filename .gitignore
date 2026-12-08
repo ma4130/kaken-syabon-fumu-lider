@@ -1,0 +1,6 @@
+browser-data/
+*.zip
+xcuserdata/
+*.xcuserstate
+DerivedData/
+.DS_Store
