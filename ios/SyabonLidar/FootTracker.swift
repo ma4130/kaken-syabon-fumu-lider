@@ -85,7 +85,7 @@ final class FootTracker: NSObject, ObservableObject, ARSessionDelegate {
             return
         }
         let cfg = ARWorldTrackingConfiguration()
-        cfg.frameSemantics = [.sceneDepth]
+        cfg.frameSemantics = [.sceneDepth, .smoothedSceneDepth]
         session.run(cfg)
         server.start()
         refreshAddresses()
@@ -132,16 +132,20 @@ final class FootTracker: NSObject, ObservableObject, ARSessionDelegate {
         let nv = CGPoint(x: p.x / viewportSize.width, y: p.y / viewportSize.height)
         let ni = nv.applying(displayTransform.inverted())
         let img = SIMD2(Float(ni.x), Float(ni.y))
+        guard img.x >= 0, img.x <= 1, img.y >= 0, img.y <= 1 else {
+            message = "カメラ映像の外です。映像の中の白い円をタップしてください"
+            return
+        }
         procQueue.async {
-            let pt = self.lastSnap?.point(atImage: img)
-            DispatchQueue.main.async { self.acceptTap(step: step, image: img, point: pt) }
+            let r = self.lastSnap?.point(atImage: img) ?? .failure("まだ距離のデータが来ていません。少し待ってからタップ")
+            DispatchQueue.main.async { self.acceptTap(step: step, image: img, result: r) }
         }
     }
 
-    private func acceptTap(step: Int, image: SIMD2<Float>, point: SIMD3<Float>?) {
+    private func acceptTap(step: Int, image: SIMD2<Float>, result: TapDepth) {
         guard case .calibrating(let cur) = mode, cur == step else { return }
-        guard let point else {
-            message = "そこは距離が測れませんでした。目印の真ん中をもう一度タップ"
+        guard case .success(let point) = result else {
+            if case .failure(let why) = result { message = "「\(step + 1)」の距離が測れませんでした：\(why)" }
             return
         }
         tapPoints.append(image)
@@ -238,7 +242,12 @@ final class FootTracker: NSObject, ObservableObject, ARSessionDelegate {
         lastProc = now
         guard let depth = frame.sceneDepth else { return }
         guard let snap = DepthSnap(depth: depth, camera: frame.camera) else { return }
-        lastSnap = snap
+        flagLock.lock(); let calibrating = flagCalibrating; flagLock.unlock()
+        if calibrating, let sm = frame.smoothedSceneDepth, let ss = DepthSnap(depth: sm, camera: frame.camera) {
+            lastSnap = ss   // 位置合わせのタップには、なめらかにした深度を使う
+        } else {
+            lastSnap = snap
+        }
 
         fpsCount += 1
         if now - fpsStart >= 1 {
@@ -359,6 +368,11 @@ final class FootTracker: NSObject, ObservableObject, ARSessionDelegate {
     }
 }
 
+enum TapDepth {
+    case success(SIMD3<Float>)
+    case failure(String)
+}
+
 /// 1 フレーム分の深度（コピーして持つ。ARFrame は持ち続けない）
 struct DepthSnap {
     let width: Int, height: Int
@@ -401,20 +415,31 @@ struct DepthSnap {
         width = w; height = h; depth = dd; conf = cc
     }
 
-    /// カメラ画像(0〜1)の位置の 3D 点。まわり 5x5 の中央値を使う
-    func point(atImage p: SIMD2<Float>) -> SIMD3<Float>? {
+    /// カメラ画像(0〜1)の位置の 3D 点。まわり 9x9 の中央値を使う。
+    /// 遠くの床は信頼度が下がるので、信頼度は問わない（中央値で外れ値をおさえる）
+    func point(atImage p: SIMD2<Float>) -> TapDepth {
         let ci = Int(p.x * Float(width)), cj = Int(p.y * Float(height))
         var vals: [Float] = []
-        for dj in -2...2 { for di in -2...2 {
+        var good = 0
+        for dj in -4...4 { for di in -4...4 {
             let i = ci + di, j = cj + dj
             guard i >= 0, j >= 0, i < width, j < height else { continue }
             let k = j * width + i
-            if conf[k] >= 1, depth[k] > 0.2 { vals.append(depth[k]) }
+            let d = depth[k]
+            if d.isFinite, d > 0.1 { vals.append(d); if conf[k] >= 1 { good += 1 } }
         } }
-        guard vals.count >= 5 else { return nil }
+        guard vals.count >= 10 else {
+            return .failure("距離のデータがありません（\(vals.count)点）。黒い物や光る物の上ではないか確かめてください")
+        }
         vals.sort()
         let d = vals[vals.count / 2]
+        if d > 6 {
+            return .failure(String(format: "遠すぎます（%.1fm）。LiDAR は 5m くらいまでです", d))
+        }
+        if good == 0 && d > 4.5 {
+            return .failure(String(format: "遠くて測れません（%.1fm）。iPhone を近づけてください", d))
+        }
         let i = min(max(ci, 0), width - 1), j = min(max(cj, 0), height - 1)
-        return SIMD3(rayX[i] * d, rayY[j] * d, -d)
+        return .success(SIMD3(rayX[i] * d, rayY[j] * d, -d))
     }
 }
