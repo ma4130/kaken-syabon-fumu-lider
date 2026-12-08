@@ -21,38 +21,39 @@ struct ContentView: View {
     @State private var dark = false
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                CameraView(session: t.session)
-                    .opacity(dark ? 0 : 1)
-                    .ignoresSafeArea()
-                overlay(size: geo.size)
-                    .ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture(coordinateSpace: .local) { p in t.handleTap(at: p) }
-                if dark {
-                    Color.black.ignoresSafeArea()
-                        .onTapGesture { dark = false }
-                    Text("省電力表示中（タップでもどる）\n足 \(t.feet.count) ／ つながっているパソコン \(t.clients)")
-                        .multilineTextAlignment(.center).foregroundStyle(.gray)
-                } else {
-                    VStack(spacing: 0) {
-                        topBar
-                        Spacer()
-                        bottomPanel
+        ZStack(alignment: .bottom) {
+            Color.black.ignoresSafeArea()
+            VStack(spacing: 0) {
+                if !dark { topBar }
+                // カメラ映像は切らずに全体を見せる（LiDAR は映像の全体を測っているので）。
+                // 縦持ちのカメラ画像は 3:4 なので、同じ比のわくに入れると左右が切れない
+                GeometryReader { geo in
+                    ZStack {
+                        CameraView(session: t.session)
+                            .opacity(dark ? 0 : 1)
+                        overlay(size: geo.size)
+                            .contentShape(Rectangle())
+                            .onTapGesture(coordinateSpace: .local) { p in t.handleTap(at: p) }
                     }
+                    .onAppear { t.viewportSize = geo.size }
+                    .onChange(of: geo.size) { _, s in t.viewportSize = s }
                 }
+                .aspectRatio(3.0 / 4.0, contentMode: .fit)
+                .clipped()
+                Spacer(minLength: 0)
             }
-            .onAppear { t.viewportSize = fullSize(geo) }
-            .onChange(of: geo.size) { _, _ in t.viewportSize = fullSize(geo) }
+            if dark {
+                Color.black.ignoresSafeArea()
+                    .onTapGesture { dark = false }
+                Text("省電力表示中（タップでもどる）\n足 \(t.feet.count) ／ つながっているパソコン \(t.clients)")
+                    .multilineTextAlignment(.center).foregroundStyle(.gray)
+                    .frame(maxHeight: .infinity)
+            } else {
+                bottomPanel
+            }
         }
         .ignoresSafeArea(.keyboard)
         .statusBarHidden()
-    }
-
-    private func fullSize(_ geo: GeometryProxy) -> CGSize {
-        CGSize(width: geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing,
-               height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
     }
 
     // MARK: 重ね描き（足・位置合わせの点・投影のわく）
@@ -120,13 +121,17 @@ struct ContentView: View {
 
     private var bottomPanel: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !t.message.isEmpty {
-                Text(t.message).font(.callout.bold()).foregroundStyle(.yellow)
+            // 位置合わせ中はカメラ映像をなるべく隠さないよう 1 行だけ
+            if case .running = t.mode {
+                if !t.message.isEmpty {
+                    Text(t.message).font(.callout.bold()).foregroundStyle(.yellow)
+                }
+                miniMap
             }
-            miniMap
             if case .calibrating(let step) = t.mode {
                 HStack {
-                    Text("目印「\(step + 1)」をタップ").font(.headline)
+                    Text(t.message.isEmpty ? "白い円「\(step + 1)」の真ん中をタップ" : t.message)
+                        .font(.subheadline.bold()).lineLimit(3)
                     Spacer()
                     Button("やめる") { t.cancelCalibration() }.buttonStyle(.bordered)
                 }
