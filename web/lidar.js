@@ -22,7 +22,7 @@
   box.innerHTML = `
   <h3>iPhone の LiDAR で足を見つける</h3>
   <p class="note">iPhone（Pro）で「ふみふみLiDAR」アプリを開き、アプリの上に出ているアドレスを入れて「つなぐ」。
-  はじめての時はアプリの「位置合わせ」を押すと、ここに 1〜4 の目印が出ます。パソコンと iPhone は同じ Wi-Fi に。</p>
+  はじめての時はアプリの「位置合わせ」を押すと、ここに 1〜4 の目印が出るので、アプリの点をドラッグして合わせます。パソコンと iPhone は同じ Wi-Fi に。</p>
   <div class="row"><label>iPhone のアドレス</label>
     <input id="lidarIp" type="text" inputmode="decimal" placeholder="192.168.0.10" style="font:inherit;width:150px">
     <button class="btn" id="lidarBtn" type="button">つなぐ</button></div>
@@ -127,8 +127,8 @@
       });
       const fs = Math.min(Math.min(W, H) * 0.035, W / 34);
       ctx.fillStyle = "#fff"; ctx.font = `bold ${fs}px sans-serif`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-      ctx.fillText("iPhone の画面で、床に映った 1 → 2 → 3 → 4 の", W / 2, H / 2 - fs * 1.4);
-      ctx.fillText("白い円の真ん中（黒い点）を順にタップ", W / 2, H / 2);
+      ctx.fillText("iPhone の画面で、4 つの点をドラッグして", W / 2, H / 2 - fs * 1.4);
+      ctx.fillText("白い円の真ん中に、同じ番号の点を合わせて「決定」", W / 2, H / 2);
       ctx.font = `${fs * 0.7}px sans-serif`;
       ctx.fillText(markersByApp ? "（終わると自動で消えます）" : "（Esc で消えます）", W / 2, H / 2 + fs * 1.4);
     }

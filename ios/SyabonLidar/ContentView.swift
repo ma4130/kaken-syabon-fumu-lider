@@ -19,6 +19,9 @@ struct ContentView: View {
     @EnvironmentObject var t: FootTracker
     @State private var showSettings = false
     @State private var dark = false
+    /// ドラッグ中の点と、ドラッグを始めたときのその点の位置（画面の座標）
+    @State private var dragIndex: Int?
+    @State private var dragStart: CGPoint = .zero
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -33,7 +36,7 @@ struct ContentView: View {
                             .opacity(dark ? 0 : 1)
                         overlay(size: geo.size)
                             .contentShape(Rectangle())
-                            .onTapGesture(coordinateSpace: .local) { p in t.handleTap(at: p) }
+                            .gesture(handleDrag(size: geo.size))
                     }
                     .onAppear { t.viewportSize = geo.size }
                     .onChange(of: geo.size) { _, s in t.viewportSize = s }
@@ -74,11 +77,33 @@ struct ContentView: View {
                 path.closeSubpath()
                 ctx.stroke(path, with: .color(.yellow.opacity(0.8)), lineWidth: 2)
             }
-            // タップした点
-            for (i, p) in t.tapPoints.enumerated() {
-                let v = toView(p)
-                ctx.fill(Path(ellipseIn: CGRect(x: v.x - 8, y: v.y - 8, width: 16, height: 16)), with: .color(.yellow))
-                ctx.draw(Text("\(i + 1)").font(.headline).foregroundColor(.black), at: v)
+            // 位置合わせの枠と 4 つの点
+            if case .calibrating = t.mode, t.handles.count == 4 {
+                let vs = t.handles.map(toView)
+                var quad = Path()
+                quad.addLines(vs); quad.closeSubpath()
+                ctx.fill(quad, with: .color(.yellow.opacity(0.12)))
+                ctx.stroke(quad, with: .color(.yellow), lineWidth: 2)
+                for (i, v) in vs.enumerated() {
+                    let ok = t.handleDistance[i] != nil
+                    let col: Color = ok ? .yellow : .red
+                    let r: CGFloat = dragIndex == i ? 30 : 22
+                    let ring = Path(ellipseIn: CGRect(x: v.x - r, y: v.y - r, width: r * 2, height: r * 2))
+                    ctx.fill(ring, with: .color(col.opacity(dragIndex == i ? 0.25 : 0.12)))
+                    ctx.stroke(ring, with: .color(col), lineWidth: 2)
+                    // 真ん中の十字（ここを白い円の真ん中に合わせる）
+                    var cross = Path()
+                    cross.move(to: CGPoint(x: v.x - r, y: v.y)); cross.addLine(to: CGPoint(x: v.x + r, y: v.y))
+                    cross.move(to: CGPoint(x: v.x, y: v.y - r)); cross.addLine(to: CGPoint(x: v.x, y: v.y + r))
+                    ctx.stroke(cross, with: .color(col), lineWidth: 1)
+                    // 番号は枠の外側に、距離はその下に
+                    let c = CGPoint(x: vs.map(\.x).reduce(0, +) / 4, y: vs.map(\.y).reduce(0, +) / 4)
+                    let dx = v.x - c.x, dy = v.y - c.y, len = max(1, (dx * dx + dy * dy).squareRoot())
+                    let lp = CGPoint(x: v.x + dx / len * (r + 18), y: v.y + dy / len * (r + 18))
+                    ctx.draw(Text("\(i + 1)").font(.title2.bold()).foregroundColor(col), at: lp)
+                    let dist = t.handleDistance[i].map { String(format: "%.1fm", $0) } ?? "測れない"
+                    ctx.draw(Text(dist).font(.caption.bold()).foregroundColor(col), at: CGPoint(x: lp.x, y: lp.y + 20))
+                }
             }
             // 足
             for f in t.feet {
@@ -90,6 +115,32 @@ struct ContentView: View {
                            with: .color(.white), lineWidth: 2)
             }
         }
+    }
+
+    /// 点のドラッグ。指の下に点を飛ばさず、動かした分だけ動かす（指で白い円が隠れないように）
+    private func handleDrag(size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .onChanged { g in
+                guard case .calibrating = t.mode, t.handles.count == 4, size.width > 0 else { return }
+                let T = t.displayTransform
+                func toView(_ p: SIMD2<Float>) -> CGPoint {
+                    let q = CGPoint(x: CGFloat(p.x), y: CGFloat(p.y)).applying(T)
+                    return CGPoint(x: q.x * size.width, y: q.y * size.height)
+                }
+                if dragIndex == nil {
+                    // いちばん近い点をつかむ（遠すぎたらつかまない）
+                    let vs = t.handles.map(toView)
+                    let d = vs.map { hypot($0.x - g.startLocation.x, $0.y - g.startLocation.y) }
+                    guard let i = d.indices.min(by: { d[$0] < d[$1] }), d[i] < 80 else { return }
+                    dragIndex = i
+                    dragStart = vs[i]
+                }
+                guard let i = dragIndex else { return }
+                let v = CGPoint(x: dragStart.x + g.translation.width, y: dragStart.y + g.translation.height)
+                let q = CGPoint(x: v.x / size.width, y: v.y / size.height).applying(T.inverted())
+                t.moveHandle(i, to: SIMD2(Float(q.x), Float(q.y)))
+            }
+            .onEnded { _ in dragIndex = nil }
     }
 
     // MARK: 上：つなぎ先
@@ -128,12 +179,13 @@ struct ContentView: View {
                 }
                 miniMap
             }
-            if case .calibrating(let step) = t.mode {
+            if case .calibrating = t.mode {
+                Text(t.message).font(.subheadline.bold()).foregroundStyle(.yellow).lineLimit(3)
                 HStack {
-                    Text(t.message.isEmpty ? "白い円「\(step + 1)」の真ん中をタップ" : t.message)
-                        .font(.subheadline.bold()).lineLimit(3)
-                    Spacer()
+                    Button("決定") { t.finishCalibration() }.buttonStyle(.borderedProminent)
                     Button("やめる") { t.cancelCalibration() }.buttonStyle(.bordered)
+                    Spacer()
+                    Text("点は動かした分だけ動きます").font(.caption2).foregroundStyle(.white.opacity(0.7))
                 }
             } else if case .recordingBackground(let left) = t.mode {
                 Text("背景を記録中… あと \(left)").font(.headline)

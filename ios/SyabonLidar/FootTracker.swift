@@ -12,7 +12,7 @@ struct Foot {
 
 enum TrackerMode: Equatable {
     case running
-    case calibrating(step: Int)    // 0〜3：つぎにタップする目印
+    case calibrating               // 4 つの角の点をドラッグして合わせている
     case recordingBackground(left: Int)
 }
 
@@ -30,7 +30,10 @@ final class FootTracker: NSObject, ObservableObject, ARSessionDelegate {
     @Published var serverStatus = "準備中"
     @Published var addresses: [String] = []
     @Published var depthAvailable = true
-    @Published var tapPoints: [SIMD2<Float>] = []   // 位置合わせ中にタップした点（画像座標）
+    /// 位置合わせの 4 つの角の点（カメラ画像の 0〜1 座標）。1〜4 の目印に合わせる
+    @Published var handles: [SIMD2<Float>] = []
+    /// それぞれの点で測れた距離（m）。測れないときは nil
+    @Published var handleDistance: [Float?] = [nil, nil, nil, nil]
     /// カメラ画像(0〜1) → 画面(0〜1) の変換。プレビューの重ね描きとタップに使う
     @Published var displayTransform: CGAffineTransform = .identity
 
@@ -51,6 +54,8 @@ final class FootTracker: NSObject, ObservableObject, ARSessionDelegate {
     private var pBgLeft = 0
     private var pBgFreq = [Int](repeating: 0, count: Grid.n * Grid.n)
     private var lastSnap: DepthSnap?
+    private var pHandles: [SIMD2<Float>] = []
+    private var lastHandleCheck: TimeInterval = 0
     private var lastProc: TimeInterval = 0
     private var fpsCount = 0, fpsStart: TimeInterval = 0
 
@@ -110,65 +115,73 @@ final class FootTracker: NSObject, ObservableObject, ARSessionDelegate {
     // MARK: - 位置合わせ
 
     func beginCalibration() {
-        tapPoints = []
-        calibPoints3D = []
-        mode = .calibrating(step: 0)
-        message = "パソコンの画面に 1〜4 の目印が出ます。床に映った「1」の白い円の真ん中（黒い点）をタップ"
+        // 前の位置合わせがあればその点から。なければ映像の真ん中あたりに四角く置く
+        if let c = calibration, c.imagePoints.count == 4 {
+            handles = c.imagePoints
+        } else {
+            let inv = displayTransform.inverted()
+            handles = [(0.2, 0.25), (0.8, 0.25), (0.8, 0.75), (0.2, 0.75)].map { (x: CGFloat, y: CGFloat) in
+                let q = CGPoint(x: x, y: y).applying(inv)
+                return SIMD2(Float(q.x), Float(q.y))
+            }
+        }
+        handleDistance = [nil, nil, nil, nil]
+        let h = handles
+        procQueue.async { self.pHandles = h }
+        mode = .calibrating
+        message = "パソコンの画面に 1〜4 の白い円が出ます。4 つの点をドラッグして、床に映った同じ番号の白い円の真ん中に合わせ「決定」"
         server.broadcast(#"{"type":"calib","on":true}"#)
+    }
+
+    /// 点を動かす（カメラ画像の 0〜1 座標。映像の外には出さない）
+    func moveHandle(_ i: Int, to p: SIMD2<Float>) {
+        guard case .calibrating = mode, handles.indices.contains(i) else { return }
+        handles[i] = simd_clamp(p, SIMD2(0, 0), SIMD2(1, 1))
+        let h = handles
+        procQueue.async { self.pHandles = h }
     }
 
     func cancelCalibration() {
         mode = .running
-        tapPoints = []
+        handles = []
         message = calibration == nil ? "位置合わせをしていません" : "位置合わせをやめました（前のまま使います）"
         server.broadcast(#"{"type":"calib","on":false}"#)
     }
 
-    private var calibPoints3D: [SIMD3<Float>] = []
-
-    /// 画面（ビュー）のタップ位置 → カメラ画像の位置 → その場所の 3D 点
-    func handleTap(at p: CGPoint) {
-        guard case .calibrating(let step) = mode, viewportSize.width > 0 else { return }
-        let nv = CGPoint(x: p.x / viewportSize.width, y: p.y / viewportSize.height)
-        let ni = nv.applying(displayTransform.inverted())
-        let img = SIMD2(Float(ni.x), Float(ni.y))
-        guard img.x >= 0, img.x <= 1, img.y >= 0, img.y <= 1 else {
-            message = "カメラ映像の外です。映像の中の白い円をタップしてください"
-            return
-        }
+    /// 4 つの点の場所の距離を測って、位置合わせを決める
+    func finishCalibration() {
+        guard case .calibrating = mode, handles.count == 4 else { return }
+        let h = handles
         procQueue.async {
-            let r = self.lastSnap?.point(atImage: img) ?? .failure("まだ距離のデータが来ていません。少し待ってからタップ")
-            DispatchQueue.main.async { self.acceptTap(step: step, image: img, result: r) }
+            let rs = h.map { self.lastSnap?.point(atImage: $0) ?? .failure("まだ距離のデータが来ていません") }
+            DispatchQueue.main.async { self.applyCalibration(images: h, results: rs) }
         }
     }
 
-    private func acceptTap(step: Int, image: SIMD2<Float>, result: TapDepth) {
-        guard case .calibrating(let cur) = mode, cur == step else { return }
-        guard case .success(let point) = result else {
-            if case .failure(let why) = result { message = "「\(step + 1)」の距離が測れませんでした：\(why)" }
-            return
+    private func applyCalibration(images: [SIMD2<Float>], results: [TapDepth]) {
+        guard case .calibrating = mode else { return }
+        var pts: [SIMD3<Float>] = []
+        for (i, r) in results.enumerated() {
+            switch r {
+            case .success(let p): pts.append(p)
+            case .failure(let why):
+                message = "「\(i + 1)」の場所の距離が測れません：\(why)"
+                return
+            }
         }
-        tapPoints.append(image)
-        calibPoints3D.append(point)
-        if step < 3 {
-            mode = .calibrating(step: step + 1)
-            message = "つぎは「\(step + 2)」の白い円の真ん中をタップ"
+        guard let c = Calibration.make(points: pts, imagePoints: images) else {
+            message = "うまく計算できませんでした。4 つの点が重なったり一直線に並んだりしていないか確かめてください"
             return
         }
         server.broadcast(#"{"type":"calib","on":false}"#)
         mode = .running
-        guard let c = Calibration.make(points: calibPoints3D, imagePoints: tapPoints) else {
-            tapPoints = []
-            message = "うまく計算できませんでした。もう一度「位置合わせ」をしてください"
-            return
-        }
+        handles = []
         calibration = c
-        tapPoints = []
         if let data = try? JSONEncoder().encode(c) { UserDefaults.standard.set(data, forKey: "calib") }
         procQueue.async { self.pCalib = c }
         let res = Int((c.maxResidual * 100).rounded())
         message = res > 8
-            ? "位置合わせしました。ただし点が床からずれています（\(res)cm）。やりなおすと良くなるかもしれません"
+            ? "位置合わせしました。ただし点が床からずれています（\(res)cm）。点が白い円の真ん中にあるか確かめて、やりなおすと良くなるかもしれません"
             : "位置合わせしました。だれもいない状態で「背景を記録」もしておくと安定します"
         server.broadcast(helloJSON())
     }
@@ -247,6 +260,15 @@ final class FootTracker: NSObject, ObservableObject, ARSessionDelegate {
             lastSnap = ss   // 位置合わせのタップには、なめらかにした深度を使う
         } else {
             lastSnap = snap
+        }
+        // 位置合わせ中は、点の場所の距離を 4 回/秒くらい画面に出す
+        if calibrating, now - lastHandleCheck > 0.25, let ls = lastSnap {
+            lastHandleCheck = now
+            let ds: [Float?] = pHandles.map { h in
+                if case .success(let p) = ls.point(atImage: h) { return simd_length(p) }
+                return nil
+            }
+            DispatchQueue.main.async { if case .calibrating = self.mode { self.handleDistance = ds } }
         }
 
         fpsCount += 1
