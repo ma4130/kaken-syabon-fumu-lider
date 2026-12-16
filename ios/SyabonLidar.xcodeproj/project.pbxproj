@@ -164,7 +164,7 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
+				DEVELOPMENT_TEAM = 8G592LRN2S;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "ふみふみLiDAR";
 				INFOPLIST_KEY_NSCameraUsageDescription = "LiDARとカメラで床の上の足を見つけるために使います。";
@@ -179,7 +179,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = "io.github.ma4130.syabonfumulidar";
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.ma4130.syabonfumulidar;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_VERSION = 5.0;
@@ -192,7 +192,7 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
+				DEVELOPMENT_TEAM = 8G592LRN2S;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "ふみふみLiDAR";
 				INFOPLIST_KEY_NSCameraUsageDescription = "LiDARとカメラで床の上の足を見つけるために使います。";
@@ -207,7 +207,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = "io.github.ma4130.syabonfumulidar";
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.ma4130.syabonfumulidar;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_VERSION = 5.0;
